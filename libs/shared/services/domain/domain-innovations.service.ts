@@ -1295,10 +1295,9 @@ export class DomainInnovationsService {
         archiveReason: innovation.archiveReason,
         document: schema.model.translateDocument(cloneDeep(document)),
         ...(innovation.owner && { owner: JSON.parse(innovation.owner) }),
-        ...(innovation.engagingOrganisations && {
-          engagingOrganisations: JSON.parse(innovation.engagingOrganisations)
-        }),
-        ...(innovation.engagingUnits && { engagingUnits: JSON.parse(innovation.engagingUnits) }),
+        // Partial index updates must explicitly clear support fields when SQL returns null.
+        engagingOrganisations: JSON.parse(innovation.engagingOrganisations ?? '[]'),
+        engagingUnits: JSON.parse(innovation.engagingUnits ?? '[]'),
         ...(innovation.shares && { shares: JSON.parse(innovation.shares) }),
         ...(innovation.supports && { supports: JSON.parse(innovation.supports) }),
         ...(innovation.assessment && { assessment: JSON.parse(innovation.assessment) }),
