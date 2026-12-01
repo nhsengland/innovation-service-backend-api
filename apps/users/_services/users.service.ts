@@ -205,7 +205,7 @@ export class UsersService extends BaseService {
         surname: data.surname,
         ...(data.mobilePhone !== undefined ? { mobilePhone: data.mobilePhone } : {})
       },
-      { confirmNames: false }
+      { confirmNames: false, confirmMobilePhone: false }
     );
 
     try {
@@ -307,7 +307,7 @@ export class UsersService extends BaseService {
             surname: previousIdentity.surname ?? '',
             mobilePhone: previousIdentity.mobilePhone
           },
-          { confirmNames: false }
+          { confirmNames: false, confirmMobilePhone: false }
         );
         await this.cache.delete(user.identityId);
       } catch (rollbackError) {
