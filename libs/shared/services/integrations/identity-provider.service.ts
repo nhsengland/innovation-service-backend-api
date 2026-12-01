@@ -14,7 +14,12 @@ import {
 
 import { SYSTEM_CONTEXT } from '../../constants';
 import type { IdentityUserInfo } from '../../types/domain.types';
-import type { CacheConfigType, CacheService } from '../storage/cache.service';
+import {
+  matchesIdentityEmailGuard,
+  type CacheConfigType,
+  type CacheService,
+  type IdentityEmailUpdate
+} from '../storage/cache.service';
 import SHARED_SYMBOLS from '../symbols';
 import type { LoggerService } from './logger.service';
 import { QueuesEnum, StorageQueueService } from './storage-queue.service';
@@ -250,7 +255,7 @@ export class IdentityProviderService {
   }
 
   constructor(
-    @inject(SHARED_SYMBOLS.CacheService) cacheService: CacheService,
+    @inject(SHARED_SYMBOLS.CacheService) private cacheService: CacheService,
     @inject(SHARED_SYMBOLS.LoggerService) private loggerService: LoggerService,
     @inject(SHARED_SYMBOLS.StorageQueueService) private storageQueueService: StorageQueueService
   ) {
@@ -413,11 +418,14 @@ export class IdentityProviderService {
 
       const eligibleUserIds = uniqueUserIds.filter(identityId => !this.isAMissingUserWhichWasQuarantined(identityId));
       const quarantinedCount = uniqueUserIds.length - eligibleUserIds.length;
-      const res = (forceRefresh ? [] : await this.cache.getMany(eligibleUserIds)).map(user => ({
-        ...user,
-        givenName: user.givenName ?? '',
-        surname: user.surname ?? ''
-      }));
+      const emailGuards = await this.cacheService.getIdentityEmailGuards(eligibleUserIds);
+      const res = (forceRefresh || !emailGuards ? [] : await this.cache.getMany(eligibleUserIds))
+        .filter(user => matchesIdentityEmailGuard(user, emailGuards))
+        .map(user => ({
+          ...user,
+          givenName: user.givenName ?? '',
+          surname: user.surname ?? ''
+        }));
 
       this.loggerService.log('[B2C] Cache lookup complete', {
         eligibleCount: eligibleUserIds.length,
@@ -441,7 +449,16 @@ export class IdentityProviderService {
         }
 
         // Add new users to cache.
-        await this.cache.setMany(nonCachedUsers.map(user => ({ key: user.identityId, value: user })));
+        // Recheck after Graph: an email update may have started while this lookup was in flight.
+        const latestGuards = await this.cacheService.getIdentityEmailGuards(
+          nonCachedUsers.map(user => user.identityId)
+        );
+        if (latestGuards)
+          await this.cache.setMany(
+            nonCachedUsers
+              .filter(user => matchesIdentityEmailGuard(user, latestGuards))
+              .map(user => ({ key: user.identityId, value: user }))
+          );
         res.push(...nonCachedUsers);
       }
 
@@ -932,7 +949,7 @@ export class IdentityProviderService {
   async updateUser(
     identityId: string,
     body: IdentityUpdateBody,
-    options: { confirmNames?: boolean } = {}
+    options: { confirmNames?: boolean; confirmMobilePhone?: boolean } = {}
   ): Promise<void> {
     return this.withB2CRetryBudget(async () => {
       await this.verifyAccessToken();
@@ -948,13 +965,14 @@ export class IdentityProviderService {
         throw this.getIdentityProviderError(error);
       });
 
-      // Acknowledged presentation updates may proceed before Graph reads expose the names.
+      // Acknowledged profile updates may proceed before Graph reads expose names or contact phone.
       // Invalidate old data, but never cache submitted values as verified Graph data.
       const confirmationBody = Object.fromEntries(
         Object.entries(body).filter(
           ([field, value]) =>
             value !== undefined &&
-            (options.confirmNames !== false || !['givenName', 'surname', 'displayName'].includes(field))
+            (options.confirmNames !== false || !['givenName', 'surname', 'displayName'].includes(field)) &&
+            (options.confirmMobilePhone !== false || field !== 'mobilePhone')
         )
       );
       if (Object.keys(confirmationBody).length === 0) {
@@ -993,29 +1011,77 @@ export class IdentityProviderService {
     return this.withB2CRetryBudget(async () => {
       await this.verifyAccessToken();
 
+      let update: IdentityEmailUpdate;
+      try {
+        update = await this.cacheService.beginIdentityEmailUpdate(identityId, email);
+      } catch {
+        throw new ServiceUnavailableError(GenericErrorsEnum.SERVICE_IDENTIY_UNAVAILABLE);
+      }
+
       // DOCS: https://docs.microsoft.com/pt-PT/graph/api/user-update?view=graph-rest-1.0&tabs=http
       // Response: 204 No Content, so we can return direcly.
+      let ambiguousWrite = false;
       await this.requestWithB2CRetry(() =>
-        axios.patch<undefined>(
-          `https://graph.microsoft.com/v1.0/users/${identityId}`,
-          {
-            identities: [
-              {
-                signInType: 'emailAddress',
-                issuer: `${this.tenantName}.onmicrosoft.com`,
-                issuerAssignedId: email
-              }
-            ]
-          },
-          { timeout: this.getB2CRequestTimeout(), headers: { Authorization: `Bearer ${this.sessionData.token}` } }
-        )
-      ).catch(error => {
+        axios
+          .patch<undefined>(
+            `https://graph.microsoft.com/v1.0/users/${identityId}`,
+            {
+              identities: [
+                {
+                  signInType: 'emailAddress',
+                  issuer: `${this.tenantName}.onmicrosoft.com`,
+                  issuerAssignedId: email
+                }
+              ]
+            },
+            { timeout: this.getB2CRequestTimeout(), headers: { Authorization: `Bearer ${this.sessionData.token}` } }
+          )
+          .catch(error => {
+            const status = this.getIdentityProviderErrorStatus(error);
+            ambiguousWrite ||= status === undefined || status >= 500;
+            throw error;
+          })
+      ).catch(async error => {
+        // A timeout/5xx may already have changed Graph; retain freshness protection for that ambiguous outcome.
+        const status = this.getIdentityProviderErrorStatus(error);
+        if (!ambiguousWrite && status !== undefined && status >= 400 && status < 500) {
+          await this.cacheService.finishIdentityEmailUpdate(update, true).catch(() => {
+            this.loggerService.error('[B2C] Failed to restore email freshness after rejected update');
+          });
+        }
+
         const errorMessage = this.getIdentityProviderErrorMessage(error);
         if (this.getIdentityProviderErrorStatus(error) === 400 && errorMessage.includes('conflicting object')) {
           throw new ConflictError(UserErrorsEnum.USER_IDENTITY_CONFLICT, { message: 'Email already exists' });
         }
         throw this.getIdentityProviderError(error);
       });
+      // Acceptance and read visibility differ. Keep the guard even when confirmation is delayed.
+      try {
+        if (!(await this.cacheService.finishIdentityEmailUpdate(update))) return;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const response = await axios.get<Pick<B2CUser, 'id' | 'identities'>>(
+            `https://graph.microsoft.com/v1.0/users/${identityId}?$select=id,identities`,
+            {
+              timeout: Math.min(1500, this.getB2CRequestTimeout()),
+              headers: { Authorization: `Bearer ${this.sessionData.token}` }
+            }
+          );
+          if (
+            response.data.id?.toLowerCase() === identityId.toLowerCase() &&
+            response.data.identities?.some(
+              item =>
+                item.signInType === 'emailAddress' &&
+                item.issuerAssignedId.trim().toLowerCase() === email.trim().toLowerCase()
+            )
+          )
+            return;
+          if (attempt < 2) await sleep(700);
+        }
+      } catch {
+        // The PATCH was acknowledged; a failed check must not report it as a failed write.
+      }
+      this.loggerService.log('[B2C] Email update accepted; fresh visibility remains pending');
     });
   }
 

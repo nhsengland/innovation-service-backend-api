@@ -181,6 +181,7 @@ describe('Shared / services / IdentityProviderService', () => {
     });
 
     it('keeps the public list response and caches only successful users', async () => {
+      jest.spyOn(sut['cacheService'], 'getIdentityEmailGuards').mockResolvedValue(new Map());
       const successUser = {
         identityId: 'successful-id',
         displayName: 'Successful User',
@@ -261,6 +262,7 @@ describe('Shared / services / IdentityProviderService', () => {
     });
 
     it('should delete cache and retrieve fresh user data', async () => {
+      jest.spyOn(sut['cacheService'], 'getIdentityEmailGuards').mockResolvedValue(new Map());
       const users = [scenario.users.johnInnovator.id, scenario.users.janeInnovator.id];
 
       // Mock the cache deleteMany and getMany methods.

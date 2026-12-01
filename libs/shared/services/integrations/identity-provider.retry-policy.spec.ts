@@ -13,6 +13,7 @@ describe('B2C extended retry policy', () => {
     jest.spyOn(miscHelper, 'sleep').mockResolvedValue(undefined);
     sut = new IdentityProviderService(
       {
+        getIdentityEmailGuards: jest.fn().mockResolvedValue(new Map()),
         get: () => ({
           getMany: jest.fn().mockResolvedValue([]),
           deleteMany: jest.fn(),
