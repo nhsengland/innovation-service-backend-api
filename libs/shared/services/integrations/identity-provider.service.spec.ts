@@ -181,6 +181,7 @@ describe('Shared / services / IdentityProviderService', () => {
     });
 
     it('keeps the public list response and caches only successful users', async () => {
+      jest.spyOn(sut['cacheService'], 'getIdentityEmailGuards').mockResolvedValue(new Map());
       const successUser = {
         identityId: 'successful-id',
         displayName: 'Successful User',
@@ -261,6 +262,7 @@ describe('Shared / services / IdentityProviderService', () => {
     });
 
     it('should delete cache and retrieve fresh user data', async () => {
+      jest.spyOn(sut['cacheService'], 'getIdentityEmailGuards').mockResolvedValue(new Map());
       const users = [scenario.users.johnInnovator.id, scenario.users.janeInnovator.id];
 
       // Mock the cache deleteMany and getMany methods.
@@ -292,7 +294,7 @@ describe('Shared / services / IdentityProviderService', () => {
 
       // Assertions
       expect(cacheDeleteManyMock).toHaveBeenCalledWith(users); // Cache should be deleted
-      expect(cacheGetManyMock).toHaveBeenCalledWith(users); // Cache should be checked
+      expect(cacheGetManyMock).not.toHaveBeenCalled(); // Force refresh bypasses stale cache values
       expect(getUsersListFromB2CMock).toHaveBeenCalledWith(users, 'interactive'); // Fresh users should be fetched from B2C
       expect(cacheSetManyMock).toHaveBeenCalled(); // New users should be set in cache
 

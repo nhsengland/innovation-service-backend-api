@@ -162,12 +162,16 @@ describe('Users / _services / users service suite', () => {
       });
 
       expect(result).toMatchObject({ id: user.id });
-      expect(identityServiceSpy).toHaveBeenCalledWith(user.identityId, {
-        displayName: `${givenName} ${surname}`,
-        givenName: givenName,
-        surname: surname,
-        mobilePhone: newPhoneNumber
-      });
+      expect(identityServiceSpy).toHaveBeenCalledWith(
+        user.identityId,
+        {
+          displayName: `${givenName} ${surname}`,
+          givenName: givenName,
+          surname: surname,
+          mobilePhone: newPhoneNumber
+        },
+        { confirmNames: false, confirmMobilePhone: false }
+      );
     });
 
     it.each([
@@ -217,12 +221,16 @@ describe('Users / _services / users service suite', () => {
       );
 
       expect(result).toMatchObject({ id: user.id });
-      expect(identityServiceSpy).toHaveBeenCalledWith(user.identityId, {
-        displayName: `${givenName} ${surname}`,
-        givenName: givenName,
-        surname: surname,
-        mobilePhone: newPhoneNumber
-      });
+      expect(identityServiceSpy).toHaveBeenCalledWith(
+        user.identityId,
+        {
+          displayName: `${givenName} ${surname}`,
+          givenName: givenName,
+          surname: surname,
+          mobilePhone: newPhoneNumber
+        },
+        { confirmNames: false, confirmMobilePhone: false }
+      );
       expect(userPreferencesSpy).toHaveBeenCalledWith(
         user.id,
         {
@@ -276,43 +284,55 @@ describe('Users / _services / users service suite', () => {
       const updatePreferencesSpy = jest
         .spyOn(UsersService.prototype, 'upsertUserPreferences')
         .mockRejectedValueOnce(new Error('profile persistence failed'));
-      identityServiceSpy.mockClear();
+      try {
+        identityServiceSpy.mockClear();
 
-      await expect(
-        sut.updateUserInfo(
-          { id: user.id, identityId: user.identityId, firstTimeSignInAt: new Date() },
-          ServiceRoleEnum.INNOVATOR,
+        await expect(
+          sut.updateUserInfo(
+            { id: user.id, identityId: user.identityId, firstTimeSignInAt: new Date() },
+            ServiceRoleEnum.INNOVATOR,
+            {
+              givenName: 'New',
+              surname: 'Name',
+              displayName: 'ignored display name',
+              mobilePhone: '1111111111',
+              contactByEmail: true,
+              contactByPhone: false,
+              contactByPhoneTimeframe: null,
+              contactDetails: null,
+              organisation: { id: randUuid(), isShadow: true },
+              howDidYouFindUsAnswers: {}
+            },
+            em
+          )
+        ).rejects.toThrow('profile persistence failed');
+
+        expect(identityServiceSpy).toHaveBeenNthCalledWith(
+          1,
+          user.identityId,
           {
+            displayName: 'New Name',
             givenName: 'New',
             surname: 'Name',
-            displayName: 'ignored display name',
-            mobilePhone: '1111111111',
-            contactByEmail: true,
-            contactByPhone: false,
-            contactByPhoneTimeframe: null,
-            contactDetails: null,
-            organisation: { id: randUuid(), isShadow: true },
-            howDidYouFindUsAnswers: {}
+            mobilePhone: '1111111111'
           },
-          em
-        )
-      ).rejects.toThrow('profile persistence failed');
-
-      expect(identityServiceSpy).toHaveBeenNthCalledWith(1, user.identityId, {
-        displayName: 'New Name',
-        givenName: 'New',
-        surname: 'Name',
-        mobilePhone: '1111111111'
-      });
-      expect(identityServiceSpy).toHaveBeenNthCalledWith(2, user.identityId, {
-        displayName: 'Previous Name',
-        givenName: 'Previous',
-        surname: 'Name',
-        mobilePhone: '0000000000'
-      });
-
-      updatePreferencesSpy.mockRestore();
-      getIdentitySpy.mockRestore();
+          { confirmNames: false, confirmMobilePhone: false }
+        );
+        expect(identityServiceSpy).toHaveBeenNthCalledWith(
+          2,
+          user.identityId,
+          {
+            displayName: 'Previous Name',
+            givenName: 'Previous',
+            surname: 'Name',
+            mobilePhone: '0000000000'
+          },
+          { confirmNames: false, confirmMobilePhone: false }
+        );
+      } finally {
+        updatePreferencesSpy.mockRestore();
+        getIdentitySpy.mockRestore();
+      }
     });
   });
 
